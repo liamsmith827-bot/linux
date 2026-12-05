@@ -14,7 +14,8 @@ TESTS="unregister down carrier nexthop suppress ipv6_notify ipv4_notify \
        ipv4_mpath_list ipv6_mpath_list ipv4_mpath_balance ipv6_mpath_balance \
        ipv4_mpath_balance_preferred ipv4_mpath_oif ipv4_mpath_oif_nh \
        ipv4_mpath_oif_vrf ipv6_mpath_oif ipv6_mpath_oif_nh ipv6_mpath_oif_vrf \
-       ipv6_saddr_vrf fib6_ra_to_static fib6_temp_addr_renewal"
+       ipv6_saddr_vrf fib6_ra_to_static fib6_temp_addr_renewal \
+       ipv4_output_require_lookup"
 
 VERBOSE=0
 PAUSE_ON_FAIL=no
@@ -3272,6 +3273,48 @@ ipv6_saddr_vrf_test()
 	cleanup
 }
 
+ipv4_output_require_lookup_test()
+{
+	local sysctl=net.ipv4.fib_output_require_lookup
+	local require_lookup expected flow
+
+	echo
+	echo "IPv4 multicast output lookup with a prohibit rule"
+
+	if [ ! -e /proc/sys/net/ipv4/fib_output_require_lookup ]; then
+		echo "SKIP: $sysctl is unavailable."
+		ret=$(ksft_exit_status_merge "$ret" "$ksft_skip")
+		return "$ksft_skip"
+	fi
+
+	setup
+
+	set -e
+	$IP -4 rule add pref 100 to 224.0.0.0/4 oif dummy0 prohibit
+	set +e
+
+	for require_lookup in 0 1; do
+		if ! $NS_EXEC sysctl -qw "$sysctl=$require_lookup"; then
+			log_test 1 0 "Set $sysctl=$require_lookup"
+			break
+		fi
+
+		if [ "$require_lookup" -eq 0 ]; then
+			expected="dev dummy0 "
+		else
+			expected="RTNETLINK answers: Permission denied"
+		fi
+
+		for flow in "224.0.0.9 oif dummy0" "224.0.0.9 from 198.51.100.1" \
+			    "239.1.2.3 oif dummy0"; do
+			run_cmd "LC_ALL=C $IP -4 route get $flow 2>&1 | grep -Fq '$expected'"
+			log_test $? 0 "$flow (require_lookup=$require_lookup)"
+		done
+	done
+
+	cleanup
+}
+
 ################################################################################
 # usage
 
@@ -3367,6 +3410,7 @@ do
 	ipv6_saddr_vrf)			ipv6_saddr_vrf_test;;
 	fib6_ra_to_static)		fib6_ra_to_static;;
 	fib6_temp_addr_renewal)		fib6_temp_addr_renewal;;
+	ipv4_output_require_lookup)	ipv4_output_require_lookup_test;;
 
 	help) echo "Test names: $TESTS"; exit 0;;
 	esac
