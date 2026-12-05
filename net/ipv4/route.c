@@ -2767,6 +2767,7 @@ struct rtable *ip_route_output_key_hash_rcu(struct net *net, struct flowi4 *fl4,
 					    struct fib_result *res,
 					    const struct sk_buff *skb)
 {
+	bool require_lookup = READ_ONCE(net->ipv4.sysctl_fib_output_require_lookup);
 	struct net_device *dev_out = NULL;
 	int orig_oif = fl4->flowi4_oif;
 	unsigned int flags = 0;
@@ -2814,10 +2815,9 @@ struct rtable *ip_route_output_key_hash_rcu(struct net *net, struct flowi4 *fl4,
 			 */
 
 			fl4->flowi4_oif = dev_out->ifindex;
-			goto make_route;
-		}
-
-		if (!(fl4->flowi4_flags & FLOWI_FLAG_ANYSRC)) {
+			if (!require_lookup)
+				goto make_route;
+		} else if (!(fl4->flowi4_flags & FLOWI_FLAG_ANYSRC)) {
 			/* It is equivalent to inet_addr_type(saddr) == RTN_LOCAL */
 			if (!__ip_dev_find(net, fl4->saddr, false))
 				goto out;
@@ -2842,6 +2842,8 @@ struct rtable *ip_route_output_key_hash_rcu(struct net *net, struct flowi4 *fl4,
 			if (!fl4->saddr)
 				fl4->saddr = inet_select_addr(dev_out, 0,
 							      RT_SCOPE_LINK);
+			if (require_lookup)
+				goto lookup;
 			goto make_route;
 		}
 		if (!fl4->saddr) {
@@ -2865,12 +2867,13 @@ struct rtable *ip_route_output_key_hash_rcu(struct net *net, struct flowi4 *fl4,
 		goto make_route;
 	}
 
+lookup:
 	err = fib_lookup(net, fl4, res, FIB_LOOKUP_REPORT_MISS);
 	if (err) {
 		res->fi = NULL;
 		res->table = NULL;
 		if (fl4->flowi4_oif &&
-		    (ipv4_is_multicast(fl4->daddr) ||
+		    ((!require_lookup && ipv4_is_multicast(fl4->daddr)) ||
 		     (!fl4->flowi4_l3mdev && err == -ESRCH))) {
 			/* When oif is specified, fib_lookup() is called
 			 * primarily to determine if the destination is
@@ -2879,10 +2882,12 @@ struct rtable *ip_route_output_key_hash_rcu(struct net *net, struct flowi4 *fl4,
 			 * (blackhole, prohibit, unreachable), or if there's a
 			 * routing lookup miss.
 			 *
-			 * Multicast is sent regardless of restriction or miss.
-			 * Non-vrf unicast honors restrictions but allows
-			 * oif-bound sends even when oif has no routes. In both
-			 * cases the destination is assumed on-link.
+			 * When require_lookup is false, bound multicast can be
+			 * sent before fib_lookup() is reached, so send it here
+			 * unconditionally to be consistent. Non-vrf traffic
+			 * honors restrictions but allows oif-bound sends even
+			 * when oif has no routes. In both cases the destination
+			 * is assumed on-link.
 			 */
 			if (fl4->saddr == 0)
 				fl4->saddr = inet_select_addr(dev_out, 0,

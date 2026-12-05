@@ -86,6 +86,25 @@ fwmark_reflect - BOOLEAN
 
 	Default: 0 (disabled)
 
+fib_output_require_lookup - BOOLEAN
+	Controls route lookup for locally generated IPv4 multicast, limited
+	broadcast (255.255.255.255) and IGMP in this network namespace.
+
+	When disabled, IPv4 can send link-local multicast (224.0.0.0/24),
+	limited broadcast and IGMP directly through the specified interface.
+	For multicast and limited broadcast with a local source address and no
+	specified interface, IPv4 can send directly through the interface that
+	owns the address. Interface-bound multicast can fall back to on-link
+	delivery on any lookup error.
+
+	When enabled, IPv4 consults the routing rules and tables using the
+	specified interface or the one inferred from the source address.
+	Rejecting rules and routes (prohibit, unreachable or blackhole) return
+	an error. If no route matches, a flow with an output interface outside
+	a VRF can still send on-link.
+
+	Default: 0 (disabled)
+
 fib_multipath_use_neigh - BOOLEAN
 	Use status of existing neighbor entry when determining nexthop for
 	multipath routes. If disabled, neighbor information is not used and

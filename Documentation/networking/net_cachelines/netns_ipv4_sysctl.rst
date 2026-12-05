@@ -141,6 +141,7 @@ int                             sysctl_tcp_plb_cong_thresh
 int                             sysctl_udp_wmem_min
 int                             sysctl_udp_rmem_min
 u8                              sysctl_fib_notify_on_flag_change
+u8                              sysctl_fib_output_require_lookup                                                     ip_route_output_key_hash_rcu
 u8                              sysctl_udp_l3mdev_accept
 u8                              sysctl_igmp_llm_reports
 u8                              sysctl_igmp_qrv
