@@ -1989,37 +1989,53 @@ void ip_mc_destroy_dev(struct in_device *in_dev)
 	}
 }
 
-/* RTNL is locked */
-static struct in_device *ip_mc_find_dev(struct net *net, struct ip_mreqn *imr)
+static struct inet_mc_policy ip_mc_get_policy(const struct sock *sk)
 {
-	struct net_device *dev = NULL;
-	struct in_device *idev = NULL;
+	const struct net *net = sock_net(sk);
+	bool enabled = READ_ONCE(net->ipv4.sysctl_mcast_membership_use_socket_policy);
 
-	if (imr->imr_ifindex) {
-		idev = inetdev_by_index(net, imr->imr_ifindex);
-		return idev;
-	}
+	return inet_mc_get_policy(sk, enabled);
+}
+
+/* RTNL is locked */
+static struct in_device *__ip_mc_find_dev(struct net *net, struct ip_mreqn *imr,
+					  const struct inet_mc_policy *policy)
+{
+	struct net_device *dev;
+
+	if (imr->imr_ifindex)
+		return inetdev_by_index(net, imr->imr_ifindex);
+
 	if (imr->imr_address.s_addr) {
 		dev = __ip_dev_find(net, imr->imr_address.s_addr, false);
 		if (!dev)
 			return NULL;
-	}
+	} else {
+		struct flowi4 fl4 = {
+			.flowi4_uid = policy->uid,
+			.flowi4_mark = policy->mark,
+			.daddr = imr->imr_multiaddr.s_addr,
+		};
+		struct rtable *rt;
 
-	if (!dev) {
-		struct rtable *rt = ip_route_output(net,
-						    imr->imr_multiaddr.s_addr,
-						    0, 0, 0,
-						    RT_SCOPE_UNIVERSE);
-		if (!IS_ERR(rt)) {
-			dev = rt->dst.dev;
-			ip_rt_put(rt);
-		}
+		rt = ip_route_output_key(net, &fl4);
+		if (IS_ERR(rt))
+			return policy->enabled ? ERR_CAST(rt) : NULL;
+		dev = rt->dst.dev;
+		ip_rt_put(rt);
 	}
-	if (dev) {
-		imr->imr_ifindex = dev->ifindex;
-		idev = __in_dev_get_rtnl(dev);
-	}
-	return idev;
+	imr->imr_ifindex = dev->ifindex;
+	return __in_dev_get_rtnl(dev);
+}
+
+static struct in_device *ip_mc_find_dev(const struct sock *sk,
+					struct ip_mreqn *imr)
+{
+	struct inet_mc_policy policy = ip_mc_get_policy(sk);
+	struct in_device *in_dev;
+
+	in_dev = __ip_mc_find_dev(sock_net(sk), imr, &policy);
+	return IS_ERR(in_dev) ? NULL : in_dev;
 }
 
 /*
@@ -2351,6 +2367,31 @@ static void ip_mc_clear_src(struct ip_mc_list *pmc)
 	ip_sf_list_clear_all(sources);
 }
 
+static int ip_mc_check_join_route(struct net *net, const struct net_device *dev,
+				  __be32 group, const struct inet_mc_policy *policy)
+{
+	struct flowi4 fl4 = {
+		.flowi4_iif = LOOPBACK_IFINDEX,
+		.flowi4_oif = dev->ifindex,
+		.flowi4_uid = policy->uid,
+		.flowi4_mark = policy->mark,
+		.daddr = group,
+	};
+	struct fib_result res = {};
+	int err;
+
+	rcu_read_lock();
+	err = fib_lookup(net, &fl4, &res, FIB_LOOKUP_REPORT_MISS);
+	/* Match the non-VRF on-link fallback in the IPv4 output path. */
+	if (err == -ESRCH)
+		err = fl4.flowi4_l3mdev ? -ENETUNREACH : 0;
+	else if (!err && FIB_RES_DEV(res) != dev)
+		err = -ENETUNREACH;
+	rcu_read_unlock();
+
+	return err;
+}
+
 /* Join a multicast group
  */
 static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
@@ -2361,6 +2402,7 @@ static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
 	struct in_device *in_dev;
 	struct inet_sock *inet = inet_sk(sk);
 	struct net *net = sock_net(sk);
+	struct inet_mc_policy policy;
 	int ifindex;
 	int count = 0;
 	int err;
@@ -2370,12 +2412,10 @@ static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
 	if (!ipv4_is_multicast(addr))
 		return -EINVAL;
 
-	in_dev = ip_mc_find_dev(net, imr);
-
-	if (!in_dev) {
-		err = -ENODEV;
-		goto done;
-	}
+	policy = ip_mc_get_policy(sk);
+	in_dev = __ip_mc_find_dev(net, imr, &policy);
+	if (IS_ERR_OR_NULL(in_dev))
+		return in_dev ? PTR_ERR(in_dev) : -ENODEV;
 
 	err = -EADDRINUSE;
 	ifindex = imr->imr_ifindex;
@@ -2385,6 +2425,12 @@ static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
 			goto done;
 		count++;
 	}
+	if (policy.enabled) {
+		err = ip_mc_check_join_route(net, in_dev->dev, addr, &policy);
+		if (err)
+			goto done;
+	}
+
 	err = -ENOBUFS;
 	if (count >= READ_ONCE(net->ipv4.sysctl_igmp_max_memberships))
 		goto done;
@@ -2452,7 +2498,7 @@ int ip_mc_leave_group(struct sock *sk, struct ip_mreqn *imr)
 
 	ASSERT_RTNL();
 
-	in_dev = ip_mc_find_dev(net, imr);
+	in_dev = ip_mc_find_dev(sk, imr);
 	if (!imr->imr_ifindex && !imr->imr_address.s_addr && !in_dev) {
 		ret = -ENODEV;
 		goto out;
@@ -2511,7 +2557,7 @@ int ip_mc_source(int add, int omode, struct sock *sk, struct
 	imr.imr_multiaddr.s_addr = mreqs->imr_multiaddr;
 	imr.imr_address.s_addr = mreqs->imr_interface;
 	imr.imr_ifindex = ifindex;
-	in_dev = ip_mc_find_dev(net, &imr);
+	in_dev = ip_mc_find_dev(sk, &imr);
 
 	if (!in_dev) {
 		err = -ENODEV;
@@ -2638,7 +2684,6 @@ int ip_mc_msfilter(struct sock *sk, struct ip_msfilter *msf, int ifindex)
 	struct in_device *in_dev;
 	struct inet_sock *inet = inet_sk(sk);
 	struct ip_sf_socklist *newpsl, *psl;
-	struct net *net = sock_net(sk);
 	int leavegroup = 0;
 
 	if (!ipv4_is_multicast(addr))
@@ -2652,7 +2697,7 @@ int ip_mc_msfilter(struct sock *sk, struct ip_msfilter *msf, int ifindex)
 	imr.imr_multiaddr.s_addr = msf->imsf_multiaddr;
 	imr.imr_address.s_addr = msf->imsf_interface;
 	imr.imr_ifindex = ifindex;
-	in_dev = ip_mc_find_dev(net, &imr);
+	in_dev = ip_mc_find_dev(sk, &imr);
 
 	if (!in_dev) {
 		err = -ENODEV;
@@ -2729,7 +2774,6 @@ int ip_mc_msfget(struct sock *sk, struct ip_msfilter *msf, sockopt_t *opt)
 	struct in_device *in_dev;
 	struct inet_sock *inet = inet_sk(sk);
 	struct ip_sf_socklist *psl;
-	struct net *net = sock_net(sk);
 
 	ASSERT_RTNL();
 
@@ -2739,7 +2783,7 @@ int ip_mc_msfget(struct sock *sk, struct ip_msfilter *msf, sockopt_t *opt)
 	imr.imr_multiaddr.s_addr = msf->imsf_multiaddr;
 	imr.imr_address.s_addr = msf->imsf_interface;
 	imr.imr_ifindex = 0;
-	in_dev = ip_mc_find_dev(net, &imr);
+	in_dev = ip_mc_find_dev(sk, &imr);
 
 	if (!in_dev) {
 		err = -ENODEV;

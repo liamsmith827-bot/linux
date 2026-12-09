@@ -303,6 +303,22 @@ fib_output_require_lookup - BOOLEAN
 
 	Default: 0 (disabled)
 
+mcast_membership_use_socket_policy - BOOLEAN
+	Controls how IPv4 multicast membership operations use policy routing
+	in this network namespace.
+
+	When disabled, FIB lookups for implicit interface selection use UID 0
+	and mark 0. Joins perform no additional route validation.
+
+	When enabled, these lookups use the socket's UID and mark. Before
+	creating a membership, the kernel also performs a FIB lookup with
+	the same UID and mark and the implicitly or explicitly selected
+	interface as the output interface. This lookup must return a route
+	through that interface, except that a lookup miss is permitted
+	outside a VRF. Explicit routing errors still prevent the join.
+
+	Default: 0 (disabled)
+
 IP Fragmentation:
 
 ipfrag_high_thresh - LONG INTEGER
@@ -2742,6 +2758,21 @@ fwmark_reflect - BOOLEAN
 
 	- 0 (disabled)
 	- 1 (enabled)
+
+	Default: 0 (disabled)
+
+mcast_membership_use_socket_policy - BOOLEAN
+	Controls how IPv6 multicast membership operations use policy routing
+	in this network namespace.
+
+	When disabled, FIB lookups for implicit interface selection use UID 0
+	and mark 0. Joins perform no additional route validation.
+
+	When enabled, these lookups use the socket's UID and mark. Before
+	creating a membership, the kernel also performs a FIB lookup with
+	the same UID and mark and the implicitly or explicitly selected
+	interface as the output interface. This lookup must return a route
+	through that interface.
 
 	Default: 0 (disabled)
 

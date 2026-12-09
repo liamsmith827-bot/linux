@@ -169,25 +169,41 @@ static int unsolicited_report_interval(struct inet6_dev *idev)
 	return iv > 0 ? iv : 1;
 }
 
+static struct inet_mc_policy ip6_mc_get_policy(const struct sock *sk)
+{
+	const struct net *net = sock_net(sk);
+	bool enabled = READ_ONCE(net->ipv6.sysctl.mcast_membership_use_socket_policy);
+
+	return inet_mc_get_policy(sk, enabled);
+}
+
 static struct net_device *ip6_mc_find_dev(struct net *net,
 					  const struct in6_addr *group,
-					  int ifindex)
+					  int ifindex,
+					  const struct inet_mc_policy *policy)
 {
+	struct flowi6 fl6 = {
+		.flowi6_iif = policy->enabled ? LOOPBACK_IFINDEX : 0,
+		.flowi6_uid = policy->uid,
+		.flowi6_mark = policy->mark,
+		.daddr = *group,
+	};
 	struct net_device *dev = NULL;
-	struct rt6_info *rt;
+	struct dst_entry *dst;
 
-	if (ifindex == 0) {
-		rcu_read_lock();
-		rt = rt6_lookup(net, group, NULL, 0, NULL, 0);
-		if (rt) {
-			dev = dst_dev_rcu(&rt->dst);
-			dev_hold(dev);
-			ip6_rt_put(rt);
-		}
-		rcu_read_unlock();
-	} else {
-		dev = dev_get_by_index(net, ifindex);
+	if (ifindex)
+		return dev_get_by_index(net, ifindex);
+
+	rcu_read_lock();
+	dst = ip6_route_lookup(net, &fl6, NULL, 0);
+	if (!dst->error) {
+		dev = dst_dev_rcu(dst);
+		dev_hold(dev);
+	} else if (policy->enabled) {
+		dev = ERR_PTR(dst->error);
 	}
+	dst_release(dst);
+	rcu_read_unlock();
 
 	return dev;
 }
@@ -201,7 +217,8 @@ static int __ipv6_sock_mc_join(struct sock *sk, int ifindex,
 	struct ipv6_pinfo *np = inet6_sk(sk);
 	struct ipv6_mc_socklist *mc_lst;
 	struct net *net = sock_net(sk);
-	struct net_device *dev = NULL;
+	struct inet_mc_policy policy;
+	struct net_device *dev;
 	int err;
 
 	if (!ipv6_addr_is_multicast(addr))
@@ -220,19 +237,26 @@ static int __ipv6_sock_mc_join(struct sock *sk, int ifindex,
 	mc_lst->next = NULL;
 	mc_lst->addr = *addr;
 
-	dev = ip6_mc_find_dev(net, addr, ifindex);
-	if (!dev) {
+	policy = ip6_mc_get_policy(sk);
+	dev = ip6_mc_find_dev(net, addr, ifindex, &policy);
+	if (IS_ERR_OR_NULL(dev)) {
 		sock_kfree_s(sk, mc_lst, sizeof(*mc_lst));
-		return -ENODEV;
+		return dev ? PTR_ERR(dev) : -ENODEV;
 	}
 
 	mc_lst->ifindex = dev->ifindex;
 	mc_lst->sfmode = mode;
 	RCU_INIT_POINTER(mc_lst->sflist, NULL);
 
+	if (policy.enabled) {
+		err = ip6_mc_check_join_route(net, dev, addr, &policy);
+		if (err)
+			goto put_dev;
+	}
+
 	/* now add/increase the group membership on the device */
 	err = __ipv6_dev_mc_inc(dev, addr, mode);
-
+put_dev:
 	dev_put(dev);
 
 	if (err) {
@@ -312,15 +336,16 @@ int ipv6_sock_mc_drop(struct sock *sk, int ifindex, const struct in6_addr *addr)
 }
 EXPORT_SYMBOL(ipv6_sock_mc_drop);
 
-static struct inet6_dev *ip6_mc_find_idev(struct net *net,
+static struct inet6_dev *ip6_mc_find_idev(const struct sock *sk,
 					  const struct in6_addr *group,
 					  int ifindex)
 {
+	struct inet_mc_policy policy = ip6_mc_get_policy(sk);
 	struct net_device *dev;
 	struct inet6_dev *idev;
 
-	dev = ip6_mc_find_dev(net, group, ifindex);
-	if (!dev)
+	dev = ip6_mc_find_dev(sock_net(sk), group, ifindex, &policy);
+	if (IS_ERR_OR_NULL(dev))
 		return NULL;
 
 	idev = in6_dev_get(dev);
@@ -359,7 +384,6 @@ int ip6_mc_source(int add, int omode, struct sock *sk,
 	struct ipv6_pinfo *inet6 = inet6_sk(sk);
 	struct in6_addr *source, *group;
 	struct ip6_sf_socklist *newpsl, *psl;
-	struct net *net = sock_net(sk);
 	struct ipv6_mc_socklist *pmc;
 	struct inet6_dev *idev;
 	int leavegroup = 0;
@@ -372,7 +396,7 @@ int ip6_mc_source(int add, int omode, struct sock *sk,
 	if (!ipv6_addr_is_multicast(group))
 		return -EINVAL;
 
-	idev = ip6_mc_find_idev(net, group, pgsr->gsr_interface);
+	idev = ip6_mc_find_idev(sk, group, pgsr->gsr_interface);
 	if (!idev)
 		return -ENODEV;
 
@@ -507,7 +531,6 @@ int ip6_mc_msfilter(struct sock *sk, struct group_filter *gsf,
 {
 	struct ipv6_pinfo *inet6 = inet6_sk(sk);
 	struct ip6_sf_socklist *newpsl, *psl;
-	struct net *net = sock_net(sk);
 	const struct in6_addr *group;
 	struct ipv6_mc_socklist *pmc;
 	struct inet6_dev *idev;
@@ -522,7 +545,7 @@ int ip6_mc_msfilter(struct sock *sk, struct group_filter *gsf,
 	    gsf->gf_fmode != MCAST_EXCLUDE)
 		return -EINVAL;
 
-	idev = ip6_mc_find_idev(net, group, gsf->gf_interface);
+	idev = ip6_mc_find_idev(sk, group, gsf->gf_interface);
 	if (!idev)
 		return -ENODEV;
 

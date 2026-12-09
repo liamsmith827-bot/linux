@@ -47,6 +47,7 @@ struct netns_sysctl_ipv6 {
 	u8 bindv6only;
 	u8 ip_nonlocal_bind;
 	u8 fwmark_reflect;
+	u8 mcast_membership_use_socket_policy;
 	int idgen_retries;
 	int idgen_delay;
 	int flowlabel_reflect;

@@ -450,4 +450,22 @@ static inline bool inet_addr_valid_or_nonlocal(struct net *net,
 		addr_type == RTN_BROADCAST;
 }
 
+struct inet_mc_policy {
+	kuid_t	uid;
+	u32	mark;
+	bool	enabled;
+};
+
+static inline struct inet_mc_policy
+inet_mc_get_policy(const struct sock *sk, bool enabled)
+{
+	struct inet_mc_policy policy = { .enabled = enabled };
+
+	if (enabled) {
+		policy.uid = sk_uid(sk);
+		policy.mark = READ_ONCE(sk->sk_mark);
+	}
+	return policy;
+}
+
 #endif	/* _INET_SOCK_H */

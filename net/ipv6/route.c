@@ -2676,6 +2676,31 @@ INDIRECT_CALLABLE_SCOPE struct rt6_info *ip6_pol_route_output(struct net *net,
 	return ip6_pol_route(net, table, fl6->flowi6_oif, fl6, skb, flags);
 }
 
+int ip6_mc_check_join_route(struct net *net, const struct net_device *dev,
+			    const struct in6_addr *group,
+			    const struct inet_mc_policy *policy)
+{
+	struct flowi6 fl6 = {
+		.flowi6_iif = LOOPBACK_IFINDEX,
+		.flowi6_oif = dev->ifindex,
+		.flowi6_uid = policy->uid,
+		.flowi6_mark = policy->mark,
+		.daddr = *group,
+	};
+	struct dst_entry *dst;
+	int err;
+
+	/* Check policy rules even for scoped destinations on a VRF. */
+	dst = fib6_rule_lookup(net, &fl6, NULL, RT6_LOOKUP_F_IFACE,
+			       ip6_pol_route_output);
+	err = dst->error;
+	if (!err && dst_dev(dst) != dev)
+		err = -ENETUNREACH;
+	dst_release(dst);
+
+	return err;
+}
+
 static struct dst_entry *ip6_route_output_flags_noref(struct net *net,
 						      const struct sock *sk,
 						      struct flowi6 *fl6,
