@@ -474,6 +474,17 @@ historical importance.
 
 Default: 0
 
+mcast_join_require_route
+------------------------
+
+Check the route to the group through the selected interface before creating
+an IPv4 or IPv6 socket membership in this network namespace. The lookup
+uses the socket's UID and mark. IPv4 permits a join outside a VRF if the
+lookup finds no route, as for interface-bound IPv4 output. Explicit
+routing errors still reject the join.
+
+Default: 0 (off)
+
 2. /proc/sys/net/unix - Parameters for Unix domain sockets
 ----------------------------------------------------------
 

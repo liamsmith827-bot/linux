@@ -2351,6 +2351,31 @@ static void ip_mc_clear_src(struct ip_mc_list *pmc)
 	ip_sf_list_clear_all(sources);
 }
 
+static int ip_mc_check_join_route(const struct sock *sk,
+				  const struct net_device *dev, __be32 group)
+{
+	struct flowi4 fl4 = {
+		.flowi4_iif = LOOPBACK_IFINDEX,
+		.flowi4_oif = dev->ifindex,
+		.flowi4_uid = sk_uid(sk),
+		.flowi4_mark = READ_ONCE(sk->sk_mark),
+		.daddr = group,
+	};
+	struct fib_result res = {};
+	int err;
+
+	rcu_read_lock();
+	err = fib_lookup(sock_net(sk), &fl4, &res, FIB_LOOKUP_REPORT_MISS);
+	/* Match the non-VRF on-link fallback in the IPv4 output path. */
+	if (err == -ESRCH)
+		err = fl4.flowi4_l3mdev ? -ENETUNREACH : 0;
+	else if (!err && FIB_RES_DEV(res) != dev)
+		err = -ENETUNREACH;
+	rcu_read_unlock();
+
+	return err;
+}
+
 /* Join a multicast group
  */
 static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
@@ -2385,6 +2410,12 @@ static int __ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr,
 			goto done;
 		count++;
 	}
+	if (READ_ONCE(net->core.sysctl_mcast_join_require_route)) {
+		err = ip_mc_check_join_route(sk, in_dev->dev, addr);
+		if (err)
+			goto done;
+	}
+
 	err = -ENOBUFS;
 	if (count >= READ_ONCE(net->ipv4.sysctl_igmp_max_memberships))
 		goto done;

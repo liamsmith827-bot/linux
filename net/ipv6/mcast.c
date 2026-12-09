@@ -230,9 +230,15 @@ static int __ipv6_sock_mc_join(struct sock *sk, int ifindex,
 	mc_lst->sfmode = mode;
 	RCU_INIT_POINTER(mc_lst->sflist, NULL);
 
+	if (READ_ONCE(net->core.sysctl_mcast_join_require_route)) {
+		err = ip6_mc_check_join_route(sk, dev, addr);
+		if (err)
+			goto put_dev;
+	}
+
 	/* now add/increase the group membership on the device */
 	err = __ipv6_dev_mc_inc(dev, addr, mode);
-
+put_dev:
 	dev_put(dev);
 
 	if (err) {

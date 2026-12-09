@@ -110,6 +110,8 @@ static inline void ip6_rt_put_flags(struct rt6_info *rt, int flags)
 		ip6_rt_put(rt);
 }
 
+int ip6_mc_check_join_route(const struct sock *sk, const struct net_device *dev,
+			    const struct in6_addr *group);
 struct dst_entry *ip6_route_lookup(struct net *net, struct flowi6 *fl6,
 				   const struct sk_buff *skb, int flags);
 struct rt6_info *ip6_pol_route(struct net *net, struct fib6_table *table,
